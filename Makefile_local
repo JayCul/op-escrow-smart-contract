@@ -1,0 +1,313 @@
+# ========== CONFIGURATION ==========
+include .env.local
+export $(shell sed 's/=.*//' .env.local)
+
+# Default values
+RPC_URL=http://127.0.0.1:8545
+AMOUNT=1000000000000000000000
+CONTRACT=$(ESCROW_ADDRESS)
+
+# Hardhat test account for deployment/minting
+DEPLOYER_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+
+# ========== BASIC COMMANDS ==========
+.PHONY: all build clean install test fmt
+
+all: build
+
+build:
+	@echo "Building contracts..."
+	forge build --force
+
+clean:
+	forge clean
+
+install:
+	forge install OpenZeppelin/openzeppelin-contracts --no-commit
+
+fmt:
+	forge fmt
+
+test:
+	forge test
+
+test-v:
+	forge test -vvv
+
+gas:
+	forge snapshot
+
+anvil:
+	anvil --chain-id 31337 --port 8545 --block-time 2
+
+# ========== DEPLOYMENT ==========
+deploy-all:
+	forge script script/DeployAll.s.sol:DeployAll --rpc-url $(RPC_URL) --broadcast
+
+deploy-escrow:
+	forge script script/DeployEscrow.sol:DeployEscrow --rpc-url $(RPC_URL) --broadcast
+
+deploy-token:
+	forge script script/DeployMockERC20.sol:DeployMockERC20 --rpc-url $(RPC_URL) --broadcast
+
+# ========== SETUP & CHECKS ==========
+show-setup:
+	@echo "=== Current Setup ==="
+	@echo "Escrow Contract: $(ESCROW_ADDRESS)"
+	@echo "Token Contract:  $(MockERC20)"
+	@echo "Buyer:           $(BUYER_ADDRESS)"
+	@echo "Seller:          $(SELLER_ADDRESS)"
+	@echo "Arbiter:         $(ARBITER_ADDRESS)"
+	@echo "Default Amount:  $(AMOUNT)"
+
+verify-addresses:
+	@echo "Verifying contract addresses..."
+	@echo "ESCROW_ADDRESS: $(ESCROW_ADDRESS)"
+	@-cast code $(ESCROW_ADDRESS) --rpc-url $(RPC_URL) > /dev/null && echo "✓ Escrow contract has code" || echo "✗ Escrow address has no code"
+	@echo "MockERC20: $(MockERC20)" 
+	@-cast code $(MockERC20) --rpc-url $(RPC_URL) > /dev/null && echo "✓ MockERC20 contract has code" || echo "✗ MockERC20 address has no code"
+
+check-balance:
+	@echo "Buyer token balance:"
+	cast call $(MockERC20) "balanceOf(address)" $(BUYER_ADDRESS) --rpc-url $(RPC_URL)
+
+check-allowance:
+	@echo "Buyer allowance for escrow:"
+	cast call $(MockERC20) "allowance(address,address)" $(BUYER_ADDRESS) $(ESCROW_ADDRESS) --rpc-url $(RPC_URL)
+
+check-escrow-balance:
+	@echo "Escrow contract token balance:"
+	cast call $(MockERC20) "balanceOf(address)" $(ESCROW_ADDRESS) --rpc-url $(RPC_URL)
+
+get-escrow-count:
+	@echo "Total escrows:"
+	cast call $(CONTRACT) "escrowCount()(uint256)" --rpc-url $(RPC_URL)
+
+# ========== TOKEN MANAGEMENT ==========
+mint-to-buyer:
+	@echo "Minting $(AMOUNT) tokens to buyer..."
+	cast send $(MockERC20) "mint(address,uint256)" $(BUYER_ADDRESS) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(DEPLOYER_KEY)
+
+mint-to-seller:
+	@echo "Minting $(AMOUNT) tokens to seller..."
+	cast send $(MockERC20) "mint(address,uint256)" $(SELLER_ADDRESS) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(DEPLOYER_KEY)
+
+mint-to-arbiter:
+	@echo "Minting $(AMOUNT) tokens to arbiter..."
+	cast send $(MockERC20) "mint(address,uint256)" $(ARBITER_ADDRESS) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(DEPLOYER_KEY)
+
+approve-tokens:
+	@echo "Approving escrow to spend $(AMOUNT) tokens..."
+	cast send $(MockERC20) "approve(address,uint256)" $(ESCROW_ADDRESS) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+
+# ========== ESCROW CREATION ==========
+create-escrow:
+	@echo "Creating escrow..."
+	@echo "1. Approving tokens..."
+	cast send $(MockERC20) "approve(address,uint256)" $(ESCROW_ADDRESS) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+	@echo "2. Creating escrow..."
+	cast send $(ESCROW_ADDRESS) "createEscrow(address,address,address,uint256)" \
+	$(BUYER_ADDRESS) $(SELLER_ADDRESS) $(MockERC20) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+	@echo "3. Escrow created! ID:"
+	@cast call $(CONTRACT) "escrowCount()(uint256)" --rpc-url $(RPC_URL)
+
+create-escrow-with-amount:
+	@echo "Creating escrow with custom amount: $(CUSTOM_AMOUNT)"
+	cast send $(MockERC20) "approve(address,uint256)" $(ESCROW_ADDRESS) $(CUSTOM_AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+	cast send $(ESCROW_ADDRESS) "createEscrow(address,address,address,uint256)" \
+	$(BUYER_ADDRESS) $(SELLER_ADDRESS) $(MockERC20) $(CUSTOM_AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+
+# ========== ESCROW INTERACTIONS ==========
+# Usage: make get-escrow escrowId=1
+get-escrow:
+	@echo "Escrow $(escrowId) details:"
+	cast call $(CONTRACT) "escrows(uint256)(address,address,address,uint256,uint8,string)" $(escrowId) --rpc-url $(RPC_URL)
+
+get-status:
+	@echo "Escrow $(escrowId) status:"
+	cast call $(CONTRACT) "getEscrowStatus(uint256)(uint8)" $(escrowId) --rpc-url $(RPC_URL)
+
+view-proof:
+	@echo "Escrow $(escrowId) proof:"
+	cast call $(CONTRACT) "viewProof(uint256)(string)" $(escrowId) --rpc-url $(RPC_URL)
+
+upload-proof:
+	@echo "Uploading proof to escrow $(escrowId)..."
+	cast send $(CONTRACT) "submitProofOfShipment(uint256,string)" $(escrowId) "$(proof)" \
+	--rpc-url $(RPC_URL) --private-key $(SELLER_KEY)
+
+confirm:
+	@echo "Buyer confirming receipt for escrow $(escrowId)..."
+	cast send $(CONTRACT) "confirmReceipt(uint256)" $(escrowId) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+
+dispute:
+	@echo "Raising dispute for escrow $(escrowId)..."
+	cast send $(CONTRACT) "raiseDispute(uint256)" $(escrowId) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY)
+
+release:
+	@echo "Arbiter releasing funds for escrow $(escrowId)..."
+	cast send $(CONTRACT) "releaseFunds(uint256)" $(escrowId) \
+	--rpc-url $(RPC_URL) --private-key $(ARBITER_KEY)
+
+refund:
+	@echo "Arbiter refunding buyer for escrow $(escrowId)..."
+	cast send $(CONTRACT) "refundBuyer(uint256)" $(escrowId) \
+	--rpc-url $(RPC_URL) --private-key $(ARBITER_KEY)
+
+# ========== WORKFLOWS ==========
+
+# SUCCESS SCENARIOS
+workflow-happy-path:
+	@echo "=== HAPPY PATH: Successful Transaction ==="
+	@$(MAKE) setup-and-create
+	@echo "3. Seller uploading proof..."
+	@$(MAKE) upload-proof escrowId=1 proof="QmHappyPathProof123"
+	@echo "4. Buyer confirming receipt..."
+	@$(MAKE) confirm escrowId=1
+	@echo "5. ✅ Transaction completed successfully!"
+
+workflow-with-proof:
+	@echo "=== WITH PROOF: Seller provides proof first ==="
+	@$(MAKE) setup-and-create
+	@echo "3. Seller uploading detailed proof..."
+	@$(MAKE) upload-proof escrowId=1 proof="ipfs://QmDetailedShippingProof"
+	@echo "4. Verifying proof..."
+	@$(MAKE) view-proof escrowId=1
+	@echo "5. Buyer confirming with verified proof..."
+	@$(MAKE) confirm escrowId=1
+	@echo "6. ✅ Transaction with proof completed!"
+
+# FAILURE SCENARIOS
+workflow-insufficient-balance:
+	@echo "=== FAILURE: Insufficient Balance ==="
+	@echo "1. Checking buyer balance (should be 0)..."
+	@$(MAKE) check-balance
+	@echo "2. Attempting to create escrow (should fail)..."
+	@-cast send $(ESCROW_ADDRESS) "createEscrow(address,address,address,uint256)" \
+	$(BUYER_ADDRESS) $(SELLER_ADDRESS) $(MockERC20) $(AMOUNT) \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY) || echo "❌ Expected failure: Insufficient balance"
+
+workflow-unauthorized-seller:
+	@echo "=== FAILURE: Unauthorized Seller Action ==="
+	@$(MAKE) setup-and-create
+	@echo "3. Attempting unauthorized proof upload (should fail)..."
+	@-cast send $(CONTRACT) "submitProofOfShipment(uint256,string)" 1 "QmInvalidProof" \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY) || echo "❌ Expected failure: Not seller"
+
+workflow-double-confirm:
+	@echo "=== FAILURE: Double Confirmation ==="
+	@$(MAKE) setup-and-create
+	@echo "3. Buyer confirming first time..."
+	@$(MAKE) confirm escrowId=1
+	@echo "4. Attempting second confirmation (should fail)..."
+	@-cast send $(CONTRACT) "confirmReceipt(uint256)" 1 \
+	--rpc-url $(RPC_URL) --private-key $(BUYER_KEY) || echo "❌ Expected failure: Already confirmed"
+
+# DISPUTE SCENARIOS
+workflow-dispute-refund:
+	@echo "=== DISPUTE: Refund to Buyer ==="
+	@$(MAKE) setup-and-create
+	@echo "3. Buyer raising dispute..."
+	@$(MAKE) dispute escrowId=1
+	@echo "4. Arbiter investigating and refunding buyer..."
+	@$(MAKE) refund escrowId=1
+	@echo "5. ✅ Dispute resolved: Buyer refunded!"
+
+workflow-dispute-release:
+	@echo "=== DISPUTE: Release to Seller ==="
+	@$(MAKE) setup-and-create
+	@echo "3. Seller uploading proof..."
+	@$(MAKE) upload-proof escrowId=1 proof="QmDisputeProof456"
+	@echo "4. Buyer raising dispute..."
+	@$(MAKE) dispute escrowId=1
+	@echo "5. Arbiter reviewing and releasing to seller..."
+	@$(MAKE) release escrowId=1
+	@echo "6. ✅ Dispute resolved: Seller paid!"
+
+# COMPREHENSIVE TESTING
+workflow-comprehensive:
+	@echo "=== COMPREHENSIVE TEST ==="
+	@echo "1. Testing setup..."
+	@$(MAKE) show-setup
+	@echo "2. Testing happy path..."
+	@$(MAKE) workflow-happy-path
+	@echo "3. Testing dispute scenarios..."
+	@$(MAKE) workflow-dispute-refund
+	@echo "4. Testing failure scenarios..."
+	@$(MAKE) workflow-insufficient-balance
+	@echo "✅ All workflows tested!"
+
+# ========== HELPER FUNCTIONS ==========
+setup-and-create:
+	@echo "1. Setting up..."
+	@$(MAKE) mint-to-buyer
+	@$(MAKE) approve-tokens
+	@echo "2. Creating escrow..."
+	@$(MAKE) create-escrow
+
+get-latest-escrow:
+	@cast call $(CONTRACT) "escrowCount()(uint256)" --rpc-url $(RPC_URL)
+
+list-all-escrows:
+	@echo "Listing all escrows:"
+	@COUNT=$$(cast call $(CONTRACT) "escrowCount()(uint256)" --rpc-url $(RPC_URL)); \
+	for i in $$(seq 1 $$COUNT); do \
+		echo "=== Escrow $$i ==="; \
+		cast call $(CONTRACT) "escrows(uint256)(address,address,address,uint256,uint8,string)" $$i --rpc-url $(RPC_URL); \
+	done
+
+# ========== HELP ==========
+help:
+	@echo "Available commands:"
+	@echo ""
+	@echo "SETUP:"
+	@echo "  make show-setup           - Show current configuration"
+	@echo "  make mint-to-buyer        - Mint tokens to buyer"
+	@echo "  make approve-tokens       - Approve escrow to spend tokens"
+	@echo ""
+	@echo "SUCCESS WORKFLOWS:"
+	@echo "  make workflow-happy-path  - Complete successful transaction"
+	@echo "  make workflow-with-proof  - Transaction with proof verification"
+	@echo ""
+	@echo "FAILURE WORKFLOWS:"
+	@echo "  make workflow-insufficient-balance - Test insufficient funds"
+	@echo "  make workflow-unauthorized-seller  - Test wrong permissions"
+	@echo "  make workflow-double-confirm       - Test double confirmation"
+	@echo ""
+	@echo "DISPUTE WORKFLOWS:"
+	@echo "  make workflow-dispute-refund  - Dispute resolved with refund"
+	@echo "  make workflow-dispute-release - Dispute resolved with release"
+	@echo ""
+	@echo "COMPREHENSIVE:"
+	@echo "  make workflow-comprehensive - Run all test scenarios"
+	@echo ""
+	@echo "INDIVIDUAL ACTIONS:"
+	@echo "  make create-escrow        - Create new escrow"
+	@echo "  make upload-proof escrowId=1 proof=... - Upload proof"
+	@echo "  make confirm escrowId=1   - Confirm receipt"
+	@echo "  make dispute escrowId=1   - Raise dispute"
+	@echo "  make get-escrow escrowId=1 - View escrow details"
+	@echo ""
+	@echo "DEBUGGING:"
+	@echo "  make check-balance        - Check buyer token balance"
+	@echo "  make check-allowance      - Check token allowance"
+	@echo "  make get-escrow-count     - Get total escrow count"
+	@echo "  make list-all-escrows     - List all escrows"
+
+.PHONY: all build clean test anvil deploy-all show-setup check-balance \
+        check-allowance mint-to-buyer approve-tokens create-escrow \
+        get-escrow upload-proof confirm dispute release refund \
+        workflow-happy-path workflow-with-proof workflow-insufficient-balance \
+        workflow-unauthorized-seller workflow-double-confirm \
+        workflow-dispute-refund workflow-dispute-release workflow-comprehensive \
+        help
